@@ -10,9 +10,20 @@ if [ ! -f "vendor/autoload.php" ]; then
     composer install --no-interaction --optimize-autoloader
 fi
 
-if ! grep -q "^APP_KEY=base64" .env.docker 2>/dev/null; then
-    echo "Generating APP_KEY..."
-    php artisan key:generate --force
+# APP_KEY comes from .env.docker (loaded by compose). If it is empty, generate one,
+# save it into .env.docker (bind-mounted) and use it for this run. We must NOT call
+# `artisan key:generate` without --show: it edits .env, which does not exist in Docker.
+if [ -z "$APP_KEY" ]; then
+    echo "APP_KEY is empty - generating one and saving it to .env.docker..."
+    APP_KEY="$(php artisan key:generate --show)"
+    export APP_KEY
+    if [ -f .env.docker ]; then
+        if grep -q "^APP_KEY=" .env.docker; then
+            sed -i "s|^APP_KEY=.*|APP_KEY=${APP_KEY}|" .env.docker
+        else
+            echo "APP_KEY=${APP_KEY}" >> .env.docker
+        fi
+    fi
 fi
 
 echo "Waiting for MySQL to be ready..."

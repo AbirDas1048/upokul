@@ -11,6 +11,7 @@ vendor
 
 # Environment files (we use .env.docker instead)
 .env
+.env.docker
 
 # Logs
 storage/logs/*.log

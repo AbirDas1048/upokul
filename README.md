@@ -1,149 +1,130 @@
 # Upokul Travels & Holidays
 
-Laravel 12 (PHP ^8.2) + Vite. Two ways to run it: **Docker** or **Laragon**.
+A single-site marketing and enquiry web application for **Upokul Travels & Holidays**, a travel agency based in Chattogram, Bangladesh.
 
-## Option A — Docker (no PHP/Node needed on your PC)
+> **Running it locally?** See **[LOCAL_DEVELOPMENT.md](LOCAL_DEVELOPMENT.md)** (Docker or Laragon). Production deployment instructions are kept in a private `PROD_DEPLOYMENT.md` that is not committed to Git.
 
-Requires only Docker Desktop. `vendor/` and `node_modules/` are installed
-**inside** the containers, so you do not need them on your machine.
+## 1. Project overview
 
-```bash
-git clone <repo-url> upokul && cd upokul
+Visitors browse a landing page (hero, journeys/destinations, services, process, gallery, reviews, FAQ, CTA, WhatsApp button) and send an enquiry through the contact form. The enquiry is stored in the database and e-mailed to the office; the visitor gets an automatic thank-you e-mail.
 
-# 1. Create the Docker env file (it is git-ignored)
-cp .env.docker.example .env.docker          # Windows cmd: copy .env.docker.example .env.docker
-
-# 2. Generate an APP_KEY and paste it into .env.docker (APP_KEY=base64:...)
-docker run --rm php:8.2-cli php -r "echo 'base64:'.base64_encode(random_bytes(32)).PHP_EOL;"
-
-# 3. Fill in OWNER_*, OFFICE_*, MAIL_* values in .env.docker
-
-# 4a. Development (live code reload + Vite hot reload)
-docker compose -f docker-compose.dev.yml up -d --build
-
-# 4b. Or production-like (assets built into the image)
-docker compose up -d --build
-```
-
-| Service | URL |
+| Route | Purpose |
 |---|---|
-| App | http://localhost:8080 |
-| phpMyAdmin | http://localhost:8081 (root / secret) |
-| Vite (dev only) | http://localhost:5173 |
-| MySQL from host | `127.0.0.1:3307` |
+| `GET /` | Main landing page |
+| `GET /demo1`, `/demo2`, `/demo3` | Alternative design themes of the landing page |
+| `POST /contact` | Contact-form submit (AJAX only, rate-limited) |
+| `GET /up` | Health check |
 
-The first dev start runs `composer install` and `npm install` automatically, so
-give it a minute or two; follow progress with `docker compose -f docker-compose.dev.yml logs -f app`.
-Migrations run on every start.
+There is no login or admin panel; the contact form is the only feature that writes data.
 
-Useful commands (add `-f docker-compose.dev.yml` for the dev stack):
+## 2. Technical overview
 
-```bash
-docker compose exec app php artisan queue:work      # process the contact-mail queue
-docker compose exec app php artisan schedule:work  # runs the 5-minute safety net that re-queues failed / stuck contact mails
-docker compose down                                 # stop (add -v to also wipe DB/vendor volumes)
+| Area | Technology |
+|---|---|
+| Language | PHP `^8.2` (8.3 recommended), JavaScript (ES modules), Blade, CSS |
+| Backend framework | Laravel 12 |
+| Frontend | Blade templates, Bootstrap 5, Tailwind CSS 4, Swiper, SweetAlert2, Font Awesome |
+| Build tool | Vite 7 (`laravel-vite-plugin`), Node `^20.19` or `>=22.12` |
+| Database | MySQL 8 in Docker/production; SQLite for the simplest local setup and for tests (in-memory) |
+| Cache | Laravel cache, `file` (Docker) or `database` (default `.env.example`). Used for rate limiting and the duplicate-submit lock (`Cache::add`) |
+| Sessions | `file` (Docker) or `database` |
+| Queue | **Yes**: `database` driver. Contact e-mails run in `SendContactMailJob` (3 tries, 10 s backoff, 60 s timeout). Needs a `queue:work` process |
+| Scheduler | **Yes**: `contact:resend-failed` every 5 minutes (re-queues failed / stuck e-mails). Needs `schedule:run` (cron) or `schedule:work` |
+| Mail | SMTP (Mailtrap for dev; any SMTP/SES in production); `log` mailer for local |
+| Web server | Apache (Docker image), Nginx/Apache elsewhere |
+| Containers | Docker + Compose (dev and prod-like stacks), phpMyAdmin for DB GUI |
+| Tests / quality | PHPUnit 11, Laravel Pint, GitHub Actions CI, Semgrep, SonarQube |
+
+## 3. Design patterns
+
+| Pattern | Where |
+|---|---|
+| **MVC** | `HomeController` + Blade views + `ContactMail` Eloquent model |
+| **Service layer** | `ContactService` (validate, sanitise, save, dispatch) and `ContactSpamGuard` (honeypot, signed form token, duplicate lock, Turnstile) keep the controller thin |
+| **Queue / Job (async command)** | `SendContactMailJob` sends mail off the request cycle with retries |
+| **State machine** | `ContactMail.status`: Pending → Processing → Sent / Failed, moved by a single atomic conditional `UPDATE` so concurrent workers never double-send |
+| **Middleware (chain of responsibility)** | `SecurityHeaders` (CSP with per-request nonce, HSTS, etc.), `throttle:contact` |
+| **Rate limiter** | Named limiter `contact` in `AppServiceProvider` (per IP, per e-mail, site-wide) |
+| **Mailable** | `ContactMailMailable`, `ContactThankYouMailable` |
+| **Layout + partials (composite view)** | `layouts/landing.blade.php` + `partials/sections/*` + `partials/heroes/*` (three hero themes) |
+| **Configuration object** | `config/custom.php` and `config/destinations.php` read from `.env`; no hard-coded business data in views |
+| **Command + scheduler** | `contact:resend-failed` Artisan command run by the Laravel scheduler |
+
+## 4. Architecture
+
+```
+Browser
+  │  GET /, /demo1..3                       POST /contact (AJAX)
+  ▼                                           ▼
+Web server (Apache / Nginx) → public/index.php → Laravel
+  │                            Middleware: SecurityHeaders, CSRF, throttle:contact
+  ▼                                           ▼
+HomeController ───────────────→ ContactService
+  │ renders Blade                 ├─ ContactSpamGuard (honeypot, token, duplicate, Turnstile)
+  │ (layout + partials)           ├─ validation + sanitising
+  ▼                               ├─ ContactMail (DB, transaction)
+HTML + Vite assets                └─ dispatch SendContactMailJob (after commit)
+                                                  │
+                          queue (database) ◄──────┘
+                                  │  queue:work
+                                  ▼
+                       SendContactMailJob → SMTP → office + visitor
+                                  ▲
+        Scheduler (every 5 min): contact:resend-failed re-queues Failed / stuck rows
 ```
 
-Development-only commands (the production-like image installs with `--no-dev`, so it has no PHPUnit or Composer dev tools; use the dev stack):
-
-```bash
-docker compose -f docker-compose.dev.yml exec app php artisan test        # run tests
-docker compose -f docker-compose.dev.yml exec app composer require <pkg>  # add a PHP package
+```
+app/
+  Http/Controllers/HomeController.php      pages + contact endpoint
+  Http/Middleware/SecurityHeaders.php      CSP and browser hardening
+  Services/ContactService.php              contact business logic
+  Services/ContactSpamGuard.php            anti-spam checks
+  Jobs/SendContactMailJob.php              queued e-mail with atomic claim
+  Mail/                                    Mailables (office + thank-you)
+  Models/ContactMail.php                   contact_mails table
+  Console/Commands/ResendFailedContactMails.php
+config/custom.php, config/destinations.php business data from .env / destination catalogue
+resources/views, resources/css, resources/js   Blade + Vite sources
+routes/web.php, routes/console.php         routes and scheduler
+docker/, Dockerfile, Dockerfile.dev, docker-compose*.yml
+tests/Feature, tests/Unit
 ```
 
-Contact-form emails are queued (`QUEUE_CONNECTION=database`), so keep a
-`queue:work` process running or mails will never send.
-
-## Option B — Laragon (Windows)
-
-Requires Laragon with PHP 8.2+, Composer and Node `^20.19.0` or `>=22.12.0` (required by Vite 7; Node 22 LTS recommended).
-
-```bash
-# Put the project in D:\laragon\www\upokul (or any folder) and open Laragon's terminal
-composer install                 # creates vendor/
-npm install && npm run build     # creates node_modules/ and public/build
-cp .env.example .env
-php artisan key:generate
-```
-
-Pick a database in `.env`:
-
-- **SQLite (simplest):** keep `DB_CONNECTION=sqlite` and run
-  `type nul > database\database.sqlite`
-- **MySQL (Laragon):** create a database `upokul_travels` in HeidiSQL, then set
-  `DB_CONNECTION=mysql`, `DB_HOST=127.0.0.1`, `DB_PORT=3306`,
-  `DB_DATABASE=upokul_travels`, `DB_USERNAME=root`, `DB_PASSWORD=`
-
-Then:
-
-```bash
-php artisan migrate --force
-php artisan queue:work           # separate terminal, needed for contact emails
-```
-
-Open `http://upokul.test` (Laragon auto virtual host: Menu → Apache → Reload),
-or run `composer dev` and use `http://localhost:8000`.
-Fill in `OWNER_*`, `OFFICE_*` and `MAIL_*` in `.env` (use Mailtrap or `MAIL_MAILER=log` locally).
-
-## Security & anti-spam
+### Security
 
 The contact form is the only public endpoint that writes data, so it is layered:
 
 | Threat | Protection |
 |---|---|
-| Floods / repeated submits by a bot | Rate limiter `contact` on `POST /contact`: per IP (3/min, 10/hour), per e-mail (3/hour) and whole site (200/hour). Over the limit → HTTP 429 + `Retry-After`. Tunable with `CONTACT_LIMIT_*` in `.env`. |
-| Bots that fill every field | Invisible honeypot field. A filled honeypot is answered with a fake "success" and nothing is stored or sent. |
-| Scripts posting without loading the page | Signed (encrypted) form token that proves the page was loaded, cannot be forged, expires after 6 h and must be at least 3 s old. |
-| Double-click / replay | The same message from the same address is accepted once per 10 minutes. |
-| Real bots (optional) | Cloudflare Turnstile: set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` and the widget appears and is verified server-side (fails closed). |
-| Using the site to mail-bomb someone | The "thank you" mail goes to the typed address, so there is a per-address limit, and links are limited (name/subject: none, message: 1). |
-| SQL injection | Only Eloquent / bound parameters are used; there is no raw SQL. |
-| Header injection | Control characters (CR/LF) are stripped from single-line fields and the address must be RFC-valid. |
-| XSS | All output is escaped (Blade `{{ }}`, escaped popups, e-mail templates) and a strict, nonce-based Content-Security-Policy blocks injected scripts. |
-| CSRF | `POST /contact` is inside the `web` group (token required). |
-| Browser hardening | `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS (HTTPS only). |
-| Known-vulnerable packages | Run `composer audit` and `npm audit` regularly (both are clean today). |
+| Floods / repeated submits | Rate limiter `contact`: per IP (3/min, 10/h), per e-mail (3/h), site-wide (200/h) → HTTP 429. Tunable with `CONTACT_LIMIT_*` |
+| Bots filling every field | Invisible honeypot (fake "success", nothing stored) |
+| Scripts posting without loading the page | Encrypted form token: unforgeable, expires after 6 h, must be ≥ 3 s old |
+| Double-click / replay | Same message from the same address accepted once per 10 min |
+| Real bots (optional) | Cloudflare Turnstile via `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` (fails closed) |
+| Mail-bombing through the thank-you mail | Per-address limit and link limits |
+| SQL injection / header injection / XSS / CSRF | Eloquent only; CR/LF stripped; Blade escaping + nonce-based CSP; CSRF token on `POST /contact` |
+| Browser hardening | CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS (HTTPS only) |
 
-**Production checklist**
+Run `composer audit` and `npm audit` regularly.
 
-- `APP_ENV=production`, `APP_DEBUG=false`, `SESSION_SECURE_COOKIE=true`, serve over HTTPS.
-- Behind a proxy / CDN set `TRUSTED_PROXIES` (otherwise every visitor shares the proxy's IP and IP limits are useless).
-- Change the database password (`secret` is a development default) and do not expose MySQL or phpMyAdmin publicly; the compose files already bind them to `127.0.0.1`.
-- If HTML pages are cached by a CDN, exclude the contact section or the form token will go stale (re-load fixes it).
+### Assets
 
-## Tests & formatting
+All assets are served by the app itself (no hot-linked third-party images), which keeps the CSP strict.
 
-The test suite always runs against an **in-memory SQLite database** with the array mailer, array cache and sync queue (pinned in `tests/bootstrap.php`), so it never touches your development MySQL data or sends real e-mail, including when run inside the Docker containers.
+| Type | Location |
+|---|---|
+| Logo, banner, favicon | `public/images/` |
+| Destination photos | `public/images/destinations/{slug}-800.jpg` and `{slug}-1400.jpg`, metadata in `config/destinations.php` |
+| Video, PDFs, fonts | `public/videos/`, `public/docs/`, `public/fonts/` |
+| Future uploads | `storage/app/public/` via the `public` disk (`php artisan storage:link`); store only the relative path in the DB |
+
+Rules: committed static assets live under `public/`; uploaded or large files go to a storage disk (if the disk returns cross-origin URLs add the origin to `img-src`/`media-src` in `SecurityHeaders.php`); never store image bytes in the database; use lowercase kebab-case names and optimised files; keep `width`/`height`, `alt` and `loading="lazy"` on images.
+
+### Testing
+
+Tests always run against in-memory SQLite with the array mailer, array cache and sync queue (pinned in `tests/bootstrap.php`), so they never touch real data or send mail.
 
 ```bash
 composer test          # php artisan test
 vendor/bin/pint        # format PHP
 ```
-
-## Troubleshooting
-
-- **`vendor/autoload.php` not found** → run `composer install` (Laragon) or restart the dev container.
-- **"No application encryption key"** → `APP_KEY` empty in `.env` / `.env.docker`.
-- **Port 8080/8081/3307 in use** → change the left side of the port mapping in the compose file.
-- **Laragon MySQL conflict** → Docker MySQL is on 3307 on purpose, so both can run together.
-- **Vite assets 404 in Docker prod build** → rebuild with `docker compose up -d --build`.
-
-## Assets (images, video, PDFs, fonts)
-
-All site assets are served from this app — no hot-linked third-party images (keeps the CSP strict, avoids broken links and third-party tracking, and lets the browser cache everything).
-
-| Type | Location | Linked with |
-|---|---|---|
-| Logo, banner, favicon | `public/images/` | `asset('images/…')` |
-| Destination photos | `public/images/destinations/{slug}-800.jpg` (cards) and `{slug}-1400.jpg` (full-screen) | metadata in `config/destinations.php` |
-| Video + captions | `public/videos/` | `asset('videos/…')` |
-| Downloadable PDFs/brochures | `public/docs/` | `asset('docs/…')` |
-| Fonts | `public/fonts/` | `@font-face` in `resources/css/*_fonts.css` |
-| User/admin uploads (future) | `storage/app/public/` via `Storage::disk('public')` after `php artisan storage:link` | store only the relative path in the DB; show with `Storage::disk('public')->url($path)` (not `Storage::url()`, which follows `FILESYSTEM_DISK` and may point at a different disk than the one that received the upload) |
-
-Rules of thumb:
-- **Static, code-reviewed assets → committed to Git** under `public/`. **Uploaded or large/changing assets → storage disk, path in the DB, not in Git** (swap the disk to S3/R2 later without changing the upload/URL code). **If the new disk returns cross-origin URLs, also add the bucket/CDN origin to `img-src` (and `media-src` for video) in `app/Http/Middleware/SecurityHeaders.php`, or serve files through the app origin; otherwise the CSP blocks them.**
-- Never store image bytes (base64/BLOB) in the database.
-- Name files in lowercase kebab-case; optimise before committing (JPEG/WebP ≈ 100–400 KB for photos, MP4 H.264 for video).
-- Keep `width`/`height`, `alt` and `loading="lazy"` on `<img>`; use `fetchpriority="high"` only for the hero image.
-- To change a destination photo: overwrite the two files with the same slug (or add a row in `config/destinations.php` plus both sizes).

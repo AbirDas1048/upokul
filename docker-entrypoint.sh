@@ -26,8 +26,9 @@ echo "  MySQL is ready!"
 
 # ── Generate APP_KEY if missing ──────────────────────────────────────────────
 if [ -z "$APP_KEY" ]; then
-    echo "Generating APP_KEY..."
-    php artisan key:generate --force
+    echo "ERROR: APP_KEY is empty. Set APP_KEY=base64:... in .env.docker, then restart." >&2
+    echo "Generate one with: docker run --rm php:8.2-cli php -r \"echo 'base64:'.base64_encode(random_bytes(32)).PHP_EOL;\"" >&2
+    exit 1
 fi
 
 # ── Run database migrations ──────────────────────────────────────────────────
