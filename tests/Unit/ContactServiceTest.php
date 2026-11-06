@@ -28,7 +28,7 @@ class ContactServiceTest extends TestCase
             ContactSpamGuard::TOKEN_FIELD => ContactSpamGuard::issueToken(now()->subSeconds(10)),
         ]);
 
-        [$status, $message, $data] = (new ContactService())->store($request);
+        [$status, $message, $data] = (new ContactService)->store($request);
 
         $this->assertSame(ResponseCodeAndMessage::SUCCESS, $status);
         $this->assertSame('Success', $message);
@@ -57,7 +57,7 @@ class ContactServiceTest extends TestCase
 
         $request = Request::create('/contact', 'POST', []);
 
-        [$status, $message, $data] = (new ContactService())->store($request);
+        [$status, $message, $data] = (new ContactService)->store($request);
 
         $this->assertSame(ResponseCodeAndMessage::BAD_REQUEST, $status);
         $this->assertSame('Bad Request', $message);

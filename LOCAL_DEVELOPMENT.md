@@ -46,10 +46,11 @@ docker compose -f docker-compose.dev.yml exec app composer require <pkg>
 `APP_KEY` is **required** in `.env.docker` (the container refuses to start without it).
 
 ```bash
-docker compose up -d --build
-docker compose exec -d app php artisan queue:work
-docker compose exec -d app php artisan schedule:work
+docker compose up -d --build   # also starts the `queue` worker and `scheduler` containers
 ```
+
+The `queue` and `scheduler` services restart automatically, so contact e-mails keep sending after a
+reboot. Check them with `docker compose logs -f queue`.
 
 ### URLs and housekeeping
 
