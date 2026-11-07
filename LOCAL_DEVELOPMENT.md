@@ -62,7 +62,9 @@ reboot. Check them with `docker compose logs -f queue`.
 | MySQL from host | `127.0.0.1:3307` |
 
 - Run **either** the dev or the prod stack, not both (both use port 8080).
-- After editing `.env.docker`: `docker compose [-f docker-compose.dev.yml] up -d --force-recreate app`.
+- After editing `.env.docker`:
+  - dev: `docker compose -f docker-compose.dev.yml up -d --force-recreate app`
+  - production-like: `docker compose up -d --force-recreate app queue scheduler` (the worker and scheduler keep the old environment until they are recreated too).
 - Stop: `docker compose [-f docker-compose.dev.yml] down` (add `-v` only if you want to wipe the database).
 - Failed mail jobs: `docker compose exec app php artisan queue:failed` and `queue:retry all`.
 
