@@ -12,7 +12,7 @@ class Demo1ControllerTest extends TestCase
      */
     public function test_demo1_method_returns_demo1_view(): void
     {
-        $controller = new HomeController();
+        $controller = new HomeController;
 
         $response = $controller->demo1();
 

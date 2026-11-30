@@ -12,7 +12,9 @@
     • docker-compose down
 - Runs Queue in foreground
     • docker-compose exec app php artisan queue:work
-- Runs Queue in background
+- Queue + scheduler (production compose)
+    • run automatically as the `queue` and `scheduler` services (docker-compose logs -f queue)
+- Runs Queue in background (dev compose only)
     • docker-compose exec -d app php artisan queue:work
 - To check failed jobs
     • docker-compose exec app php artisan queue:failed

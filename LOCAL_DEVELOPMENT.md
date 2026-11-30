@@ -46,10 +46,11 @@ docker compose -f docker-compose.dev.yml exec app composer require <pkg>
 `APP_KEY` is **required** in `.env.docker` (the container refuses to start without it).
 
 ```bash
-docker compose up -d --build
-docker compose exec -d app php artisan queue:work
-docker compose exec -d app php artisan schedule:work
+docker compose up -d --build   # also starts the `queue` worker and `scheduler` containers
 ```
+
+The `queue` and `scheduler` services restart automatically, so contact e-mails keep sending after a
+reboot. Check them with `docker compose logs -f queue`.
 
 ### URLs and housekeeping
 
@@ -61,7 +62,9 @@ docker compose exec -d app php artisan schedule:work
 | MySQL from host | `127.0.0.1:3307` |
 
 - Run **either** the dev or the prod stack, not both (both use port 8080).
-- After editing `.env.docker`: `docker compose [-f docker-compose.dev.yml] up -d --force-recreate app`.
+- After editing `.env.docker`:
+  - dev: `docker compose -f docker-compose.dev.yml up -d --force-recreate app`
+  - production-like: `docker compose up -d --force-recreate app queue scheduler` (the worker and scheduler keep the old environment until they are recreated too).
 - Stop: `docker compose [-f docker-compose.dev.yml] down` (add `-v` only if you want to wipe the database).
 - Failed mail jobs: `docker compose exec app php artisan queue:failed` and `queue:retry all`.
 
